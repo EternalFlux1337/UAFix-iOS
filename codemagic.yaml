@@ -1,0 +1,57 @@
+workflows:
+  uafix-ios:
+    name: UAFix iPhone
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: latest
+    scripts:
+      - name: Fetch UAFix Player 1.6.6
+        script: |
+          set -eu
+          git clone --depth 1 --branch v1.6.6 https://github.com/minkoroman/uafix-player.git player
+          git -C player rev-parse HEAD
+          xcodebuild -version
+          python3 --version
+      - name: Prepare mobile dependencies without Chromecast
+        script: |
+          set -eu
+          python3 -m venv .venv
+          . .venv/bin/activate
+          python -m pip install 'flet[cli]==1.0.4'
+          cd player
+          python - <<'PY'
+          import pathlib, tomllib
+          p = pathlib.Path("pyproject.toml")
+          lines = p.read_text().splitlines()
+          data = "\n".join(s for s in lines if not s.strip().startswith(('"pychromecast==','"zeroconf==')))
+          data += '\n[tool.flet.ios.info]\nNSLocalNetworkUsageDescription = "Find playback devices on your network."\n'
+          assert tomllib.loads(data)["project"]["version"] == "1.6.6"
+          p.write_text(data)
+          PY
+      - name: Build unsigned iPhone archive
+        script: |
+          set -eu
+          . .venv/bin/activate
+          cd player
+          flet build ipa --yes --verbose
+      - name: Verify iPhone target and package IPA
+        script: |
+          set -eu
+          python3 - <<'PY'
+          from pathlib import Path
+          import plistlib, subprocess
+          apps = sorted(Path("player/build").glob("**/*.xcarchive/Products/Applications/*.app"))
+          if not apps:
+              raise SystemExit("Missing iOS archive. Check the Flet build log.")
+          app = apps[0]
+          info = plistlib.loads((app/"Info.plist").read_bytes())
+          assert "iPhoneOS" in info["CFBundleSupportedPlatforms"]
+          subprocess.run(["lipo",str(app/info["CFBundleExecutable"]),"-verify_arch","arm64"],check=True)
+          Path("Payload").mkdir()
+          subprocess.run(["ditto",str(app),"Payload/"+app.name],check=True)
+          PY
+          zip -qry UAFix-unsigned.ipa Payload
+          unzip -tq UAFix-unsigned.ipa
+    artifacts:
+      - UAFix-unsigned.ipa
