@@ -34,6 +34,8 @@ workflows:
           set -eu
           . .venv/bin/activate
           cd player
+          export XCODE_XCCONFIG_FILE="$PWD/../ios-target.xcconfig"
+          echo 'IPHONEOS_DEPLOYMENT_TARGET = 15.0' > "$XCODE_XCCONFIG_FILE"
           flet build ipa --yes --verbose
       - name: Verify iPhone target and package IPA
         script: |
