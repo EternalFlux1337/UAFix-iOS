@@ -1,0 +1,72 @@
+name: UAFix iPhone
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/iphone.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Download UAFix Player
+        uses: actions/checkout@v4
+        with:
+          repository: minkoroman/uafix-player
+          ref: v1.6.6
+          persist-credentials: false
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Prepare iOS dependencies
+        run: |
+          python - <<'PY'
+          import pathlib, tomllib
+          p = pathlib.Path("pyproject.toml")
+          lines = p.read_text().splitlines()
+          data = "\n".join(s for s in lines if not s.strip().startswith(('"pychromecast==','"zeroconf==')))
+          data += '\n[tool.flet.ios.info]\nNSLocalNetworkUsageDescription = "Find playback devices on your network."\n'
+          assert tomllib.loads(data)["project"]["version"] == "1.6.6"
+          p.write_text(data)
+          PY
+          python -m pip install 'flet[cli]==1.0.4'
+          xcodebuild -version
+
+      - name: Build iOS application
+        run: |
+          flet build ipa --yes --verbose
+
+      - name: Create unsigned IPA
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import plistlib, subprocess
+          apps = list(Path("build").glob("**/*.xcarchive/Products/Applications/*.app"))
+          if not apps:
+              raise SystemExit("No device .app in Xcode archive")
+          app = apps[0]
+          info = plistlib.loads((app/"Info.plist").read_bytes())
+          assert "iPhoneOS" in info["CFBundleSupportedPlatforms"]
+          subprocess.run(["lipo",str(app/info["CFBundleExecutable"]),"-verify_arch","arm64"],check=True)
+          Path("Payload").mkdir()
+          subprocess.run(["ditto",str(app),"Payload/"+app.name],check=True)
+          PY
+          zip -qry UAFix-unsigned.ipa Payload
+          unzip -tq UAFix-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: UAFix-iPhone
+          path: UAFix-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 3
